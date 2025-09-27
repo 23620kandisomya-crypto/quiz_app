@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Interactive Quiz App</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Configure Tailwind for Inter font and basic styling -->
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                    colors: {
+                        'primary-blue': '#1e40af',
+                        'primary-light': '#3b82f6',
+                        'success-green': '#10b981',
+                        'danger-red': '#ef4444',
+                        'warning-orange': '#f97316',
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        /* Apply smooth transitions globally */
+        * {
+            transition: all 0.2s ease-in-out;
+        }
+        body {
+            background-color: #f3f4f6;
+            font-family: 'Inter', sans-serif;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 1rem;
+        }
+        /* Custom styling for the selected choice */
+        .choice-item.selected {
+            background-color: #bfdbfe; /* blue-200 */
+            border-color: #2563eb; /* blue-600 */
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
+        }
+        /* Style for correct/incorrect feedback */
+        .feedback-correct {
+            background-color: #d1fae5; /* green-100 */
+            border-color: #10b981; /* success-green */
+        }
+        .feedback-incorrect {
+            background-color: #fee2e2; /* red-100 */
+            border-color: #ef4444; /* danger-red */
+        }
+        .feedback-correct-indicator {
+            background-color: #10b981; /* success-green */
+            color: white;
+            font-weight: bold;
+        }
+        .feedback-incorrect-indicator {
+            background-color: #ef4444; /* danger-red */
+            color: white;
+            font-weight: bold;
+        }
+        /* Ensure responsive layout for choices */
+        .choice-grid {
+            display: grid;
+            gap: 0.75rem;
+            grid-template-columns: 1fr; /* Default to single column for mobile */
+        }
+        @media (min-width: 640px) {
+            .choice-grid {
+                grid-template-columns: repeat(2, 1fr); /* Two columns on small screens and up */
+            }
+        }
+        /* Loading Spinner Animation */
+        .spinner {
+            border: 4px solid rgba(0, 0, 0, 0.1);
+            width: 36px;
+            height: 36px;
+            border-radius: 50%;
+            border-left-color: #1e40af; /* primary-blue */
+            animation: spin 1s ease-in-out infinite;
+        }
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Main Application Container -->
+    <div id="quiz-app" class="w-full max-w-2xl bg-white p-6 md:p-10 rounded-xl shadow-2xl border border-gray-100">
+
+        <!-- Header (Timer & Progress) -->
+        <header id="quiz-header" class="mb-6 hidden">
+            <div class="flex justify-between items-center text-gray-600 font-semibold mb-2">
+                <span id="progress-text">Question 1 of 10</span>
+                <!-- Note: Timer is currently set to 10 minutes -->
+                <span id="timer-display" class="bg-primary-light text-white px-3 py-1 rounded-full shadow-md">10:00</span>
+            </div>
+            <!-- Progress Bar -->
+            <div class="h-2 bg-gray-200 rounded-full overflow-hidden">
+                <div id="progress-bar" class="h-full bg-primary-blue transition-all duration-500 ease-out" style="width: 0%;"></div>
+            </div>
+        </header>
+
+        <!-- Content Area (Screen States) -->
+        <div id="content-area">
+            <!-- Content will be rendered here by JavaScript -->
+        </div>
+
+    </div>
+
+    <script type="module">
+        // --- UTILITY FUNCTIONS ---
+
+        /**
+         * Decodes HTML entities (like &quot; or &#039;) from strings received from the API.
+         * @param {string} html - The string containing HTML entities.
+         * @returns {string} The decoded string.
+         */
+        function decodeHtml(html) {
+            const txt = document.createElement("textarea");
+            txt.innerHTML = html;
+            return txt.value;
+        }
+
+        /**
+         * Shuffles an array using the Fisher-Yates algorithm.
+         * @param {Array} array - The array to shuffle.
+         * @returns {Array} The shuffled array.
+         */
+        function shuffleArray(array) {
+            for (let i = array.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [array[i], array[j]] = [array[j], array[i]];
+            }
+            return array;
+        }
+
+
+        // --- QUIZ STATE AND DATA ---
+
+        let quizData = []; // Now populated by API
+        let currentQuestionIndex = 0;
+        let score = 0;
+        let userAnswers = [];
+        let timerInterval;
+        let timeLeft = 600; // 10 minutes (600 seconds) overall timer
+
+        // DOM Elements
+        const contentArea = document.getElementById('content-area');
+        const quizHeader = document.getElementById('quiz-header');
+        const timerDisplay = document.getElementById('timer-display');
+        const progressBar = document.getElementById('progress-bar');
+        const progressText = document.getElementById('progress-text');
+
+        // --- CORE QUIZ FUNCTIONS ---
+
+        /**
+         * Displays a loading state while fetching questions.
+         */
+        function displayLoadingScreen() {
+            clearQuizState();
+            contentArea.innerHTML = `
+                <div class="text-center p-8">
+                    <div class="flex justify-center mb-4">
+                        <div class="spinner"></div>
+                    </div>
+                    <h2 class="text-2xl font-bold text-gray-800">Loading Questions...</h2>
+                    <p class="text-gray-600">Fetching 10 Computer Science trivia questions.</p>
+                </div>
+            `;
+        }
+        
+        /**
+         * Fetches 10 questions from the Open Trivia Database API (Category 18 - Computer Science), processes them, and starts the quiz.
+         */
+        async function fetchQuestions() {
+            displayLoadingScreen();
+            
+            // Updated API URL to include category=18 (Computer Science)
+            const API_URL = 'https://opentdb.com/api.php?amount=10&category=18&type=multiple';
+
+            try {
+                const response = await fetch(API_URL);
+                if (!response.ok) {
+                    throw new Error('Failed to fetch trivia questions.');
+                }
+                const data = await response.json();
+
+                if (data.response_code !== 0 || data.results.length === 0) {
+                    // response_code 1 means no results for query, response_code 2 means invalid parameter
+                    const errorMessage = data.response_code === 1 
+                        ? "API Error: Not enough questions in the selected category."
+                        : data.response_code === 2 
+                        ? "API Error: Invalid parameters provided."
+                        : "API returned an error or no results.";
+
+                    throw new Error(errorMessage);
+                }
+
+                // Process and format the API results
+                quizData = data.results.map(item => {
+                    const allChoices = [
+                        ...item.incorrect_answers,
+                        item.correct_answer
+                    ].map(decodeHtml); // Decode all answers
+
+                    return {
+                        question: decodeHtml(item.question),
+                        choices: shuffleArray(allChoices), // Shuffle answers
+                        correctAnswer: decodeHtml(item.correct_answer),
+                        level: item.difficulty, // easy, medium, or hard
+                        category: item.category
+                    };
+                });
+                
+                // Start the quiz with the new data
+                startQuizSession();
+
+            } catch (error) {
+                console.error("Error loading quiz data:", error);
+                contentArea.innerHTML = `
+                    <div class="text-center p-8 bg-danger-red/10 border border-danger-red rounded-xl">
+                        <h2 class="text-2xl font-bold text-danger-red mb-3">Error Loading Quiz</h2>
+                        <p class="text-gray-700 mb-4">${error.message}. Please try again.</p>
+                        <button
+                            class="px-6 py-3 bg-danger-red text-white font-bold rounded-full shadow-lg hover:bg-red-700 transition"
+                            onclick="initQuizApp()"
+                            aria-label="Try loading the quiz again"
+                        >
+                            Try Again
+                        </button>
+                    </div>
+                `;
+            }
+        }
+
+
+        /**
+         * Clears the timer and the content area.
+         */
+        function clearQuizState() {
+            clearInterval(timerInterval);
+            contentArea.innerHTML = '';
+            quizHeader.classList.add('hidden');
+        }
+
+        /**
+         * Starts or restarts the quiz session after questions have been loaded.
+         */
+        function startQuizSession() {
+            clearQuizState();
+            currentQuestionIndex = 0;
+            score = 0;
+            userAnswers = [];
+            timeLeft = 600; // Reset timer to 10 minutes
+            quizHeader.classList.remove('hidden');
+            startTimer();
+            displayQuestion();
+        }
+
+        /**
+         * Initializes and manages the overall quiz timer.
+         */
+        function startTimer() {
+            const updateTimerDisplay = () => {
+                const minutes = Math.floor(timeLeft / 60).toString().padStart(2, '0');
+                const seconds = (timeLeft % 60).toString().padStart(2, '0');
+                timerDisplay.textContent = `${minutes}:${seconds}`;
+
+                if (timeLeft <= 60) { // 1 minute warning
+                    timerDisplay.classList.remove('bg-primary-light', 'bg-warning-orange');
+                    timerDisplay.classList.add('bg-danger-red', 'animate-pulse');
+                } else if (timeLeft <= 120) { // 2 minute warning
+                    timerDisplay.classList.remove('bg-primary-light', 'bg-danger-red', 'animate-pulse');
+                    timerDisplay.classList.add('bg-warning-orange');
+                } else {
+                    timerDisplay.classList.remove('bg-danger-red', 'bg-warning-orange', 'animate-pulse');
+                    timerDisplay.classList.add('bg-primary-light');
+                }
+
+                if (timeLeft <= 0) {
+                    clearInterval(timerInterval);
+                    timerDisplay.textContent = "Time's Up!";
+                    submitQuiz();
+                }
+
+                timeLeft--;
+            };
+
+            clearInterval(timerInterval);
+            updateTimerDisplay(); // Initial display
+            timerInterval = setInterval(updateTimerDisplay, 1000);
+        }
+
+        /**
+         * Renders the current question and answer choices.
+         */
+        function displayQuestion() {
+            if (currentQuestionIndex >= quizData.length) {
+                submitQuiz();
+                return;
+            }
+
+            const q = quizData[currentQuestionIndex];
+            const totalQuestions = quizData.length;
+
+            // Update Progress Bar & Text
+            const progress = ((currentQuestionIndex) / totalQuestions) * 100;
+            progressBar.style.width = `${progress}%`;
+            progressText.textContent = `Question ${currentQuestionIndex + 1} of ${totalQuestions}`;
+
+            // Determine difficulty color for display
+            let levelColor = 'bg-gray-500';
+            let levelText = 'Unknown';
+            if (q.level === 'easy') { levelColor = 'bg-success-green'; levelText = 'Easy'; }
+            else if (q.level === 'medium') { levelColor = 'bg-warning-orange'; levelText = 'Medium'; }
+            else if (q.level === 'hard') { levelColor = 'bg-danger-red'; levelText = 'Hard'; }
+
+
+            // Generate HTML for choices
+            const choiceHtml = q.choices.map((choice, index) => {
+                // Choices are already HTML decoded
+                return `
+                <button
+                    class="choice-item w-full text-left p-4 bg-gray-50 border border-gray-300 rounded-lg shadow-sm hover:bg-gray-100 transition duration-150 ease-in-out font-medium text-gray-700"
+                    data-choice="${choice}"
+                    onclick="handleAnswerSelection(this)"
+                    aria-label="Select answer choice ${choice}"
+                >
+                    <span class="font-mono text-primary-blue mr-3">${String.fromCharCode(65 + index)}.</span>
+                    ${choice}
+                </button>
+            `}).join('');
+
+            // Main Question HTML structure
+            contentArea.innerHTML = `
+                <div class="flex justify-between items-start mb-4">
+                    <h2 class="text-2xl font-bold text-gray-800">${q.question}</h2>
+                    <span class="px-3 py-1 text-sm font-semibold text-white rounded-full ${levelColor} shadow-md">${levelText}</span>
+                </div>
+                <p class="text-sm text-gray-500 mb-4 font-medium">Category: ${q.category}</p>
+                <div id="choices-container" class="choice-grid mb-8">
+                    ${choiceHtml}
+                </div>
+                <div class="flex justify-end">
+                    <button id="next-button" disabled
+                        class="px-6 py-3 bg-primary-blue text-white font-bold rounded-full shadow-lg hover:bg-primary-light disabled:bg-gray-400 disabled:shadow-none transition duration-150 ease-in-out"
+                        onclick="nextQuestion()"
+                        aria-label="Proceed to the next question"
+                    >
+                        ${currentQuestionIndex === totalQuestions - 1 ? 'Submit Quiz' : 'Next Question'}
+                        <svg class="inline-block ml-2 w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"></path></svg>
+                    </button>
+                </div>
+            `;
+        }
+
+        /**
+         * Handles user selection of an answer choice.
+         * @param {HTMLElement} element - The button element clicked.
+         */
+        window.handleAnswerSelection = (element) => {
+            // Read selectedChoice directly from the element's data attribute
+            const selectedChoice = element.getAttribute('data-choice');
+
+            // Remove 'selected' class from all choices
+            const choicesContainer = document.getElementById('choices-container');
+            if (choicesContainer) {
+                choicesContainer.querySelectorAll('.choice-item').forEach(btn => {
+                    btn.classList.remove('selected');
+                });
+            }
+
+
+            // Add 'selected' class to the clicked choice
+            element.classList.add('selected');
+
+            // Enable the Next/Submit button
+            const nextButton = document.getElementById('next-button');
+            if (nextButton) {
+                nextButton.disabled = false;
+            }
+
+            // Store the selection temporarily (to be finalized in nextQuestion)
+            contentArea.dataset.selectedAnswer = selectedChoice;
+        };
+
+        /**
+         * Moves to the next question or submits the quiz.
+         */
+        window.nextQuestion = () => {
+            const selectedAnswer = contentArea.dataset.selectedAnswer;
+
+            if (!selectedAnswer) {
+                return;
+            }
+
+            const q = quizData[currentQuestionIndex];
+            const isCorrect = selectedAnswer === q.correctAnswer;
+
+            // Record the answer
+            userAnswers.push({
+                questionIndex: currentQuestionIndex,
+                selectedChoice: selectedAnswer,
+                correctAnswer: q.correctAnswer,
+                isCorrect: isCorrect,
+                level: q.level // Record level for review
+            });
+
+            if (isCorrect) {
+                score++;
+            }
+
+            // Move to the next question or submit
+            currentQuestionIndex++;
+            delete contentArea.dataset.selectedAnswer; // Clear temporary selection
+            displayQuestion();
+        };
+
+        /**
+         * Submits the quiz, calculates final score, and displays results.
+         */
+        function submitQuiz() {
+            clearQuizState();
+            const totalQuestions = quizData.length;
+            const percentage = (score / totalQuestions) * 100;
+            const message = percentage === 100 ? "Perfect Score! Amazing work!" : percentage >= 70 ? "Great job! You passed with flying colors." : "Good effort. Review the questions below to improve!";
+            const scoreColor = percentage >= 70 ? 'text-success-green' : percentage >= 50 ? 'text-warning-orange' : 'text-danger-red';
+            const icon = percentage === 100 ? '⭐' : '🧠';
+
+            // Review HTML generation
+            const reviewHtml = userAnswers.map((answer, index) => {
+                const q = quizData[index];
+                const feedbackClass = answer.isCorrect ? 'feedback-correct' : 'feedback-incorrect';
+                const indicatorClass = answer.isCorrect ? 'feedback-correct-indicator' : 'feedback-incorrect-indicator';
+                const resultText = answer.isCorrect ? 'Correct' : 'Incorrect';
+                const correctHtml = !answer.isCorrect ? `<p class="mt-2 text-sm text-success-green font-semibold">Correct Answer: ${q.correctAnswer}</p>` : '';
+
+                // Determine difficulty color for review
+                let levelColor = 'text-gray-500';
+                let levelText = 'Unknown';
+                if (answer.level === 'easy') { levelColor = 'text-success-green'; levelText = 'Easy'; }
+                else if (answer.level === 'medium') { levelColor = 'text-warning-orange'; levelText = 'Medium'; }
+                else if (answer.level === 'hard') { levelColor = 'text-danger-red'; levelText = 'Hard'; }
+
+                return `
+                    <div class="p-4 ${feedbackClass} rounded-xl shadow-md mb-4 border-l-4">
+                        <div class="flex items-center justify-between mb-2">
+                            <h3 class="text-lg font-bold text-gray-800">Question ${index + 1}</h3>
+                            <div class="flex items-center space-x-3">
+                                <span class="text-sm font-semibold ${levelColor}">${levelText}</span>
+                                <span class="px-3 py-1 text-sm rounded-full ${indicatorClass}">${resultText}</span>
+                            </div>
+                        </div>
+                        <p class="mb-1 text-gray-500 text-sm italic">${q.category}</p>
+                        <p class="mb-2 text-gray-700">${q.question}</p>
+                        <p class="text-sm font-medium">Your Answer: <span class="${answer.isCorrect ? 'text-success-green' : 'text-danger-red'}">${answer.selectedChoice}</span></p>
+                        ${correctHtml}
+                    </div>
+                `;
+            }).join('');
+
+            contentArea.innerHTML = `
+                <div class="text-center p-8 bg-gray-50 rounded-xl shadow-inner mb-8">
+                    <h1 class="text-4xl font-extrabold text-gray-900 mb-2">${icon} Quiz Complete!</h1>
+                    <p class="text-xl font-semibold ${scoreColor}">Your Score: ${score} / ${totalQuestions}</p>
+                    <p class="text-2xl font-extrabold ${scoreColor} mt-2">${percentage.toFixed(0)}%</p>
+                    <p class="text-gray-600 mt-3">${message}</p>
+                </div>
+
+                <div class="text-center mb-6">
+                    <button
+                        class="px-10 py-4 bg-primary-blue text-white text-lg font-bold rounded-full shadow-2xl shadow-primary-light/50 hover:bg-primary-light transform hover:scale-105 transition duration-200 ease-in-out"
+                        onclick="startQuiz()"
+                        aria-label="Restart the quiz with new questions"
+                    >
+                        Restart Quiz (New Questions)
+                        <svg class="inline-block ml-2 w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m-15.356-2a8.001 8.001 0 0015.356-2m0 0H15"></path></svg>
+                    </button>
+                </div>
+
+                <h2 class="text-3xl font-bold text-gray-800 mt-10 mb-5 border-b pb-2">Detailed Review</h2>
+                <div id="quiz-review-area">
+                    ${reviewHtml}
+                </div>
+            `;
+        }
+
+        /**
+         * Renders the initial welcome screen with the Start button.
+         */
+        function displayStartScreen() {
+            clearQuizState(); // Ensure header and timer are hidden
+            
+            contentArea.innerHTML = `
+                <div class="text-center p-8 bg-primary-blue text-white rounded-xl shadow-2xl">
+                    <h1 class="text-4xl font-extrabold mb-4">Computer Science Trivia Challenge</h1>
+                    <p class="text-lg mb-6">Test your knowledge with 10 random questions from the **Computer Science** category.</p>
+                    <div class="text-left bg-primary-light/50 p-4 rounded-lg mb-8 mx-auto max-w-sm">
+                        <p class="font-semibold mb-2">Quiz Details:</p>
+                        <ul class="list-disc list-inside text-sm space-y-1">
+                            <li>**10** Computer Science questions.</li>
+                            <li>You have **10 minutes** to complete the quiz.</li>
+                            <li>Questions and choices are shuffled randomly.</li>
+                        </ul>
+                    </div>
+                    <button
+                        class="px-8 py-4 bg-white text-primary-blue text-xl font-bold rounded-full shadow-2xl hover:bg-gray-200 transform hover:scale-105 transition duration-200 ease-in-out"
+                        onclick="startQuiz()"
+                        aria-label="Start the Dynamic Trivia Quiz"
+                    >
+                        Begin Quiz
+                        <svg class="inline-block ml-2 w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7l5 5m0 0l-5 5m5-5H6"></path></svg>
+                    </button>
+                </div>
+            `;
+        }
+
+        /**
+         * Main entry point to either fetch new questions or restart the session.
+         */
+        window.startQuiz = fetchQuestions;
+        
+        /**
+         * Main initialization function
+         */
+        function initQuizApp() {
+            // Expose required functions globally for use in inline HTML handlers
+            // startQuiz is now mapped to fetchQuestions()
+            window.nextQuestion = nextQuestion;
+            window.handleAnswerSelection = handleAnswerSelection;
+
+            displayStartScreen();
+        }
+
+        // Initialize the application.
+        initQuizApp();
+
+    </script>
+
+</body>
+</html>
